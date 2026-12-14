@@ -26,7 +26,7 @@ void p2G4_phy_resp_cca(uint d, p2G4_cca_done_t *sc_done_s);
 void p2G4_phy_resp_wait(uint d);
 void p2G4_phy_resp_waitv2(uint d, pb_waitv2_done_t *wait_done_s);
 void p2G4_phy_get(uint d, void* b, size_t size);
-void p2G4_phy_get_new_abort_request(uint d);
+void p2G4_phy_get_new_abort_request(uint d, const bs_time_t *wake_time);
 int p2G4_phy_get_new_abort_receive(uint d, p2G4_abort_t* abort);
 int p2G4_phy_get_abort_struct(uint d, p2G4_abort_t* abort_s);
 pc_header_t p2G4_get_next_request(uint d);

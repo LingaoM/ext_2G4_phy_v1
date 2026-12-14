@@ -154,10 +154,15 @@ void p2G4_phy_get_abort_struct(uint d, p2G4_abort_t* abort_s) {
 /**
  * Ask the device for a new abort struct for the ongoing Tx or Rx
  */
-void p2G4_phy_get_new_abort_request(uint d){
+void p2G4_phy_get_new_abort_request(uint d, const bs_time_t *wake_time)
+{
   if (pb_phy_is_connected_to_device(&cb_med_state, d)) {
-    pc_header_t r_header = P2G4_MSG_ABORTREEVAL;
-    write(cb_med_state.ff_ptd[d], &r_header, sizeof(r_header));
+    if (wake_time == NULL) {
+      pb_send_msg(cb_med_state.ff_ptd[d], P2G4_MSG_ABORTREEVAL, NULL, 0);
+    } else {
+      pb_send_msg(cb_med_state.ff_ptd[d], P2G4_MSG_WAKE_REEVAL,
+                  (void *)wake_time, sizeof(*wake_time));
+    }
   }
 }
 /**
@@ -173,8 +178,8 @@ int p2G4_phy_get_new_abort_receive(uint d, p2G4_abort_t* abort_s) {
     } else if (header == PB_MSG_DISCONNECT) {
       pb_phy_free_one_device(&cb_med_state ,d);
       return PB_MSG_DISCONNECT;
-    } else if (header == P2G4_MSG_RERESP_IMMRSSI) {
-      return P2G4_MSG_RERESP_IMMRSSI;
+    } else if (header == P2G4_MSG_RERESP_IMMRSSI || header == PB_MSG_WAKE) {
+      return header;
     } else if (header != P2G4_MSG_RERESP_ABORTREEVAL) {
       //if we get another response, the device is misbehaving => let's terminate the simulation
       bs_trace_warning_line("Device %i sent invalid response during abort reevaluation (%u) => Terminating\n",

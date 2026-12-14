@@ -46,10 +46,14 @@ as follows:
 2. The substate machine transitions over time (using the function queue)
    until it eventually comes back to 1.
 
-Before its next request, a device may also ask the Phy to wake another device
-(`PB_MSG_WAKE`). If that other device is in a wakeable wait
-(`PB_MSG_WAITV2` with `PB_WAITV2_WAKEABLE`), its wait end is moved to the
-current time. Otherwise the wake has no effect.
+A device may ask the Phy to wake another device (`PB_MSG_WAKE`) before its
+next request, abort reevaluation response, or receive continuation.
+The Phy moves the end of a wakeable wait to the current time.
+
+`P2G4_MSG_RADIO_WAKE_ENABLE` also makes an active transmission or RX search
+eligible for early reevaluation. The Phy sends `P2G4_MSG_WAKE_REEVAL` with
+the actual Phy time and consumes the usual abort reevaluation response.
+The operation proceeds according to that response.
 
 You can find more details about each substate machine in
 [README_device_interface.md](README_device_interface.md)

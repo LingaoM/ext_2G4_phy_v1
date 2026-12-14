@@ -28,9 +28,24 @@ static p2G4_rssiv2_t *RSSI_a; //array of all RSSI measurements
 static rx_status_t *rx_a; //array of all receptions
 static cca_status_t *cca_a; //array of all "compatible" searches
 static wait_status_t *wait_a; //array of all waits
+static struct {
+  bool enabled;
+  bool pending;
+} *radio_wake;
 static p2G4_args_t args;
 
 static void p2G4_handle_next_request(uint d);
+static void handle_wake(uint d);
+
+static pc_header_t get_request(uint d)
+{
+  pc_header_t header;
+
+  while ((header = p2G4_get_next_request(d)) == PB_MSG_WAKE) {
+    handle_wake(d);
+  }
+  return header;
+}
 
 static void f_wait_done(uint d){
   bs_trace_raw_time(8,"Device %u - Wait done\n", d);
@@ -96,7 +111,10 @@ static int pick_and_validate_abort(uint d, p2G4_abort_t *ab, const char* type) {
 
   bs_trace_raw_time(8,"Device %u - Reevaluating %s abort\n", d, type);
 
-  p2G4_phy_get_new_abort_request(d);
+  const bs_time_t *wake_time = radio_wake[d].pending ? &current_time : NULL;
+
+  radio_wake[d].pending = false;
+  p2G4_phy_get_new_abort_request(d, wake_time);
   do {
     ret = p2G4_phy_get_new_abort_receive(d, ab);
     if ( ret == PB_MSG_TERMINATE) {
@@ -107,6 +125,8 @@ static int pick_and_validate_abort(uint d, p2G4_abort_t *ab, const char* type) {
       nbr_active_devs -= 1;
       bs_trace_raw_time(5,"Device %u disconnected during %s abort reeval (%i left)\n", d, type, nbr_active_devs);
       return PB_MSG_DISCONNECT;
+    } else if (ret == PB_MSG_WAKE) {
+      handle_wake(d);
     } else if ( ret == P2G4_MSG_RERESP_IMMRSSI ) {
       bs_trace_raw_time(4,"Device %u requested an immediate RSSI measurement\n", d);
       p2G4_rssiv2_t rssi_req;
@@ -567,7 +587,7 @@ static void f_rx_sync(uint d){
     rx_resp_addr_found(d, &rx_a[d], tx_l_c.tx_list[rx_a[d].tx_nbr].packet);
 
     pc_header_t header;
-    header = p2G4_get_next_request(d);
+    header = get_request(d);
     switch (header) {
     case PB_MSG_DISCONNECT:
       nbr_active_devs -= 1;
@@ -862,18 +882,31 @@ static void handle_wake(uint d){
                              d, wake.device);
   }
 
-  wait = &wait_a[wake.device];
+  uint target = wake.device;
+  wait = &wait_a[target];
 
-  if (!wait->wakeable || (wait->end <= current_time)) {
-    bs_trace_raw_time(9,"Device %u wants to wake device %u, which is not in a "
-                      "wakeable wait (ignored)\n", d, wake.device);
+  if (wait->wakeable && wait->end > current_time) {
+    bs_trace_raw_time(8,"Device %u wakes device %u (which was waiting until %"PRItime")\n",
+                      d, target, wait->end);
+    wait->end = current_time;
+    fq_add(current_time, Wait_Done, target);
     return;
   }
 
-  bs_trace_raw_time(8,"Device %u wakes device %u (which was waiting until %"PRItime")\n",
-                    d, wake.device, wait->end);
-  wait->end = current_time;
-  fq_add(current_time, Wait_Done, wake.device);
+  if (target == d || !radio_wake[target].enabled || radio_wake[target].pending) {
+    return;
+  }
+
+  if (rx_a[target].state == Rx_State_Searching && current_time <= rx_a[target].scan_end) {
+    radio_wake[target].pending = true;
+    rx_a[target].rx_s.abort.recheck_time = current_time;
+    fq_add(current_time, Rx_Search_reeval, target);
+  } else if ((tx_l_c.used[target] & TXS_NOISE) != 0 &&
+             current_time < tx_l_c.tx_list[target].tx_s.end_tx_time) {
+    radio_wake[target].pending = true;
+    tx_l_c.tx_list[target].tx_s.abort.recheck_time = current_time;
+    tx_schedule_next_event(&tx_l_c.tx_list[target].tx_s, target);
+  }
 }
 
 static void check_valid_abort(p2G4_abort_t *abort, bs_time_t start_time, const char* type, uint d){
@@ -1166,8 +1199,12 @@ static void prepare_CCAv2(uint d){
 }
 
 static void p2G4_handle_next_request(uint d) {
-  pc_header_t header;
-  header = p2G4_get_next_request(d);
+  pc_header_t header = get_request(d);
+
+  while (header == P2G4_MSG_RADIO_WAKE_ENABLE) {
+    radio_wake[d].enabled = true;
+    header = get_request(d);
+  }
 
   switch (header) {
     case PB_MSG_DISCONNECT:
@@ -1184,11 +1221,6 @@ static void p2G4_handle_next_request(uint d) {
       break;
     case PB_MSG_WAITV2:
       prepare_waitv2(d);
-      break;
-    case PB_MSG_WAKE:
-      handle_wake(d);
-      /* There is no response to a wake: the device follows with its next request */
-      p2G4_handle_next_request(d);
       break;
     case P2G4_MSG_TX:
       prepare_txv1(d);
@@ -1238,6 +1270,7 @@ uint8_t p2G4_main_clean_up(){
     free(cca_a);
   if (wait_a != NULL)
     free(wait_a);
+  free(radio_wake);
   txl_free();
   channel_and_modem_delete();
   fq_free();
@@ -1288,6 +1321,7 @@ int main(int argc, char *argv[]) {
   rx_a = bs_calloc(args.n_devs, sizeof(rx_status_t));
   cca_a = bs_calloc(args.n_devs, sizeof(cca_status_t));
   wait_a = bs_calloc(args.n_devs, sizeof(wait_status_t));
+  radio_wake = bs_calloc(args.n_devs, sizeof(*radio_wake));
 
   if (args.dont_dump == 0) open_dump_files(args.compare, args.stop_on_diff, args.dump_imm, args.s_id, args.p_id, args.n_devs);
 
